@@ -1,0 +1,532 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>Jumpy Square 🟦</title>
+<style>
+  /* ---------- Layout & theme ---------- */
+  :root {
+    --sky-top: #8ed0ff;     /* cheerful sky gradient */
+    --sky-bottom: #d7f3ff;
+    --ground: #7bd66b;      /* friendly grass green */
+    --ground-edge: #5bbf4d;
+    --player: #ff5a8a;      /* bright pink hero */
+    --spike: #ff9f43;       /* warm orange spikes */
+    --ink: #2b3a55;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    height: 100%;
+    font-family: "Comic Sans MS", "Baloo", "Segoe UI", system-ui, sans-serif;
+    background: #062a3d;
+    overflow: hidden;
+    -webkit-tap-highlight-color: transparent;
+    user-select: none;
+  }
+
+  /* Center the game and keep it responsive */
+  #game-wrap {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    background: linear-gradient(var(--sky-top), var(--sky-bottom));
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  /* ---------- HUD (score) ---------- */
+  #hud {
+    position: fixed;
+    top: 14px;
+    left: 0;
+    right: 0;
+    display: flex;
+    justify-content: center;
+    gap: 28px;
+    pointer-events: none;
+    color: var(--ink);
+    font-weight: 700;
+    text-shadow: 0 2px 0 rgba(255,255,255,.6);
+  }
+  #hud .pill {
+    background: rgba(255,255,255,.7);
+    padding: 8px 18px;
+    border-radius: 999px;
+    font-size: clamp(16px, 4vw, 24px);
+    box-shadow: 0 4px 0 rgba(0,0,0,.08);
+  }
+  #hud .label { font-size: .65em; opacity: .7; display: block; line-height: 1; }
+
+  /* ---------- Overlays (start / game over) ---------- */
+  .overlay {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    color: var(--ink);
+    background: rgba(255,255,255,.45);
+    backdrop-filter: blur(2px);
+    padding: 24px;
+  }
+  .overlay.hidden { display: none; }
+
+  .card {
+    background: #fff;
+    border-radius: 28px;
+    padding: 32px 36px;
+    box-shadow: 0 12px 0 rgba(0,0,0,.12);
+    max-width: 90vw;
+    animation: pop .35s ease;
+  }
+  @keyframes pop {
+    from { transform: scale(.7); opacity: 0; }
+    to   { transform: scale(1);  opacity: 1; }
+  }
+
+  .card h1 {
+    margin: 0 0 8px;
+    font-size: clamp(28px, 8vw, 46px);
+    color: var(--player);
+  }
+  .card p {
+    margin: 6px 0;
+    font-size: clamp(15px, 4.5vw, 20px);
+  }
+  .card .big-score { font-size: clamp(30px, 9vw, 52px); font-weight: 800; }
+
+  button {
+    margin-top: 18px;
+    font-family: inherit;
+    font-weight: 800;
+    font-size: clamp(18px, 5vw, 26px);
+    color: #fff;
+    background: var(--player);
+    border: none;
+    border-radius: 999px;
+    padding: 14px 40px;
+    cursor: pointer;
+    box-shadow: 0 6px 0 #d83f6e;
+    transition: transform .08s ease, box-shadow .08s ease;
+  }
+  button:active {
+    transform: translateY(4px);
+    box-shadow: 0 2px 0 #d83f6e;
+  }
+
+  .hint { font-size: clamp(13px, 4vw, 17px); opacity: .65; margin-top: 14px; }
+</style>
+</head>
+<body>
+  <div id="game-wrap">
+    <canvas id="game"></canvas>
+  </div>
+
+  <!-- Live score + high score -->
+  <div id="hud">
+    <div class="pill"><span class="label">SCORE</span><span id="score">0</span></div>
+    <div class="pill"><span class="label">BEST</span><span id="best">0</span></div>
+  </div>
+
+  <!-- Start screen -->
+  <div id="start-screen" class="overlay">
+    <div class="card">
+      <h1>Jumpy Square!</h1>
+      <p>Help the happy square hop over the spikes. 🟦✨</p>
+      <button id="start-btn">Let's Play!</button>
+      <p class="hint">Tap the screen or press the spacebar to jump.</p>
+    </div>
+  </div>
+
+  <!-- Game over screen -->
+  <div id="over-screen" class="overlay hidden">
+    <div class="card">
+      <h1>Try Again!</h1>
+      <p>You scored</p>
+      <p class="big-score" id="final-score">0</p>
+      <p id="best-msg">Best: 0</p>
+      <button id="retry-btn">Play Again</button>
+      <p class="hint">Tap the screen or press the spacebar to jump.</p>
+    </div>
+  </div>
+
+<script>
+/* =========================================================================
+   Jumpy Square — a gentle, kid-friendly endless runner.
+   Everything lives in this one file: no libraries, no network.
+   ========================================================================= */
+
+(function () {
+  "use strict";
+
+  // ---- Canvas setup ------------------------------------------------------
+  const canvas = document.getElementById("game");
+  const ctx = canvas.getContext("2d");
+
+  // We draw in a fixed "design" coordinate space and scale it to the screen.
+  // This keeps the gameplay identical on phones and big monitors.
+  const VIEW_W = 800;   // design width
+  const VIEW_H = 450;   // design height
+  let scale = 1;        // how much we stretch the design to fill the screen
+  let offsetX = 0;      // letterbox padding so the design stays centered
+  let offsetY = 0;
+
+  // Resize the canvas to fill the window crisply on high-DPI screens.
+  function resize() {
+    const dpr = window.devicePixelRatio || 1;
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+
+    canvas.width = Math.floor(w * dpr);
+    canvas.height = Math.floor(h * dpr);
+
+    // Fit the 800x450 design inside the window while keeping its shape.
+    scale = Math.min(w / VIEW_W, h / VIEW_H);
+    offsetX = (w - VIEW_W * scale) / 2;
+    offsetY = (h - VIEW_H * scale) / 2;
+
+    // Map all drawing commands into design space.
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener("resize", resize);
+  resize();
+
+  // ---- Game constants (tweak these to change the feel) -------------------
+  const GROUND_Y = 360;          // y position of the ground line
+  const PLAYER_SIZE = 44;        // the square's size
+  const PLAYER_X = 140;          // square stays at a fixed x; world scrolls
+  const GRAVITY = 2400;          // pixels per second^2 (pull-down strength)
+  const JUMP_VELOCITY = -780;    // initial upward speed on jump
+  const START_SPEED = 240;       // how fast the world scrolls at the start
+  const MAX_SPEED = 460;         // gentle speed cap so it never gets unfair
+  const SPEED_RAMP = 5;          // how quickly speed grows with time
+
+  const SPIKE_W = 38;            // spike base width
+  const SPIKE_H = 42;            // spike height
+
+  // ---- Game state --------------------------------------------------------
+  let state = "start";           // "start" | "playing" | "over"
+  let player, spikes, speed, score, lastSpawnX, distance;
+  let highScore = Number(localStorage.getItem("jumpySquareBest") || 0);
+
+  // DOM references for the score + screens.
+  const scoreEl = document.getElementById("score");
+  const bestEl = document.getElementById("best");
+  const finalScoreEl = document.getElementById("final-score");
+  const bestMsgEl = document.getElementById("best-msg");
+  const startScreen = document.getElementById("start-screen");
+  const overScreen = document.getElementById("over-screen");
+
+  bestEl.textContent = highScore;
+
+  // Reset everything for a fresh run.
+  function resetGame() {
+    player = {
+      y: GROUND_Y - PLAYER_SIZE,  // resting on the ground
+      vy: 0,                      // vertical velocity
+      onGround: true,
+      squash: 0                   // 0..1 animation amount for bounce/squash
+    };
+    spikes = [];
+    speed = START_SPEED;
+    score = 0;
+    distance = 0;
+    lastSpawnX = VIEW_W + 200;     // first spike starts off-screen to the right
+    // Pre-place a few spikes with comfortable spacing.
+    let x = VIEW_W + 250;
+    for (let i = 0; i < 4; i++) {
+      spikes.push({ x: x, passed: false });
+      x += spikeGap();
+    }
+  }
+
+  // Gap between spikes: large when slow, shrinks gently as speed rises,
+  // but always leaves enough room for one well-timed jump.
+  function spikeGap() {
+    // Faster speed => slightly smaller gap, with a generous minimum.
+    const base = 360;
+    const tightening = (speed - START_SPEED) * 0.4;
+    const jitter = 60 + Math.random() * 140; // a little variety
+    return Math.max(300, base - tightening) + jitter;
+  }
+
+  // ---- Input: one button for everything ----------------------------------
+  function jump() {
+    if (state === "playing" && player.onGround) {
+      player.vy = JUMP_VELOCITY;
+      player.onGround = false;
+      player.squash = 1;          // trigger squash-then-stretch animation
+    }
+  }
+
+  function handleTap(e) {
+    if (state === "playing") {
+      e.preventDefault();
+      jump();
+    }
+  }
+
+  // Pointer + keyboard input.
+  canvas.addEventListener("pointerdown", handleTap);
+  window.addEventListener("keydown", function (e) {
+    if (e.code === "Space" || e.key === " ") {
+      e.preventDefault();
+      if (state === "playing") jump();
+      else if (state === "start") startGame();
+      else if (state === "over") startGame();
+    }
+  });
+
+  // Buttons + screen taps to start / restart.
+  document.getElementById("start-btn").addEventListener("click", startGame);
+  document.getElementById("retry-btn").addEventListener("click", startGame);
+
+  function startGame() {
+    resetGame();
+    state = "playing";
+    startScreen.classList.add("hidden");
+    overScreen.classList.add("hidden");
+  }
+
+  function gameOver() {
+    state = "over";
+    const finalScore = Math.floor(score);
+    if (finalScore > highScore) {
+      highScore = finalScore;
+      localStorage.setItem("jumpySquareBest", String(highScore));
+    }
+    bestEl.textContent = highScore;
+    finalScoreEl.textContent = finalScore;
+    bestMsgEl.textContent = "Best: " + highScore;
+    overScreen.classList.remove("hidden");
+  }
+
+  // ---- Update loop -------------------------------------------------------
+  function update(dt) {
+    if (state !== "playing") return;
+
+    // Gradually speed up, but never past the friendly cap.
+    speed = Math.min(MAX_SPEED, START_SPEED + distance * SPEED_RAMP / 100);
+    distance += speed * dt;
+
+    // Score climbs steadily with distance traveled.
+    score += speed * dt * 0.02;
+    scoreEl.textContent = Math.floor(score);
+
+    // Apply gravity to the player.
+    player.vy += GRAVITY * dt;
+    player.y += player.vy * dt;
+
+    // Land on the ground.
+    const restY = GROUND_Y - PLAYER_SIZE;
+    if (player.y >= restY) {
+      player.y = restY;
+      player.vy = 0;
+      if (!player.onGround) player.squash = 0.6; // little landing squash
+      player.onGround = true;
+    }
+
+    // Ease the squash animation back to normal.
+    player.squash *= Math.pow(0.001, dt); // fast decay toward 0
+
+    // Move spikes left (world scrolls past the fixed player).
+    for (const s of spikes) s.x -= speed * dt;
+
+    // Remove spikes that have gone off the left edge and spawn new ones.
+    if (spikes.length && spikes[0].x < -SPIKE_W) {
+      spikes.shift();
+    }
+    const lastX = spikes.length ? spikes[spikes.length - 1].x : VIEW_W;
+    if (lastX < VIEW_W + 100) {
+      spikes.push({ x: lastX + spikeGap(), passed: false });
+    }
+
+    // Collision check against each spike.
+    for (const s of spikes) {
+      if (hitsSpike(player, s)) {
+        gameOver();
+        return;
+      }
+    }
+  }
+
+  // Simple, forgiving collision: shrink the player's box a touch so near
+  // misses feel fair to little players.
+  function hitsSpike(p, s) {
+    const pad = 7;
+    const px = PLAYER_X + pad;
+    const py = p.y + pad;
+    const pw = PLAYER_SIZE - pad * 2;
+    const ph = PLAYER_SIZE - pad * 2;
+
+    const sx = s.x;
+    const sw = SPIKE_W;
+    const sTop = GROUND_Y - SPIKE_H;
+
+    // Broad-phase box overlap between player and spike's bounding box.
+    const overlapX = px < sx + sw && px + pw > sx;
+    const overlapY = py + ph > sTop;
+    return overlapX && overlapY;
+  }
+
+  // ---- Drawing -----------------------------------------------------------
+  function draw() {
+    // Clear using the full backing store, then work in design space.
+    ctx.save();
+    ctx.setTransform(window.devicePixelRatio || 1, 0, 0, window.devicePixelRatio || 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.restore();
+
+    // Translate + scale so we can draw in 800x450 design coordinates.
+    const dpr = window.devicePixelRatio || 1;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.translate(offsetX, offsetY);
+    ctx.scale(scale, scale);
+
+    // Sky background (fills the design rectangle).
+    const sky = ctx.createLinearGradient(0, 0, 0, VIEW_H);
+    sky.addColorStop(0, "#8ed0ff");
+    sky.addColorStop(1, "#d7f3ff");
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+
+    // A few soft clouds for charm (parallax with distance).
+    drawClouds();
+
+    // Ground.
+    ctx.fillStyle = "#7bd66b";
+    ctx.fillRect(0, GROUND_Y, VIEW_W, VIEW_H - GROUND_Y);
+    ctx.fillStyle = "#5bbf4d";
+    ctx.fillRect(0, GROUND_Y, VIEW_W, 8); // darker grass edge / ground line
+
+    // Spikes.
+    for (const s of spikes) drawSpike(s.x);
+
+    // Player.
+    drawPlayer();
+  }
+
+  function drawClouds() {
+    // Clouds drift slowly based on distance for a parallax feel.
+    ctx.fillStyle = "rgba(255,255,255,0.85)";
+    const positions = [
+      { x: 120, y: 80, r: 26 },
+      { x: 420, y: 60, r: 32 },
+      { x: 680, y: 110, r: 24 }
+    ];
+    for (const c of positions) {
+      const cx = ((c.x - distance * 0.15) % (VIEW_W + 160) + (VIEW_W + 160)) % (VIEW_W + 160) - 80;
+      puff(cx, c.y, c.r);
+    }
+  }
+
+  function puff(x, y, r) {
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.arc(x + r, y + 6, r * 0.8, 0, Math.PI * 2);
+    ctx.arc(x - r, y + 6, r * 0.8, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function drawSpike(x) {
+    const top = GROUND_Y - SPIKE_H;
+    ctx.fillStyle = "#ff9f43";
+    ctx.strokeStyle = "#e8821f";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(x, GROUND_Y);
+    ctx.lineTo(x + SPIKE_W / 2, top);
+    ctx.lineTo(x + SPIKE_W, GROUND_Y);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  function drawPlayer() {
+    // Squash-and-stretch: when squashing, the square gets wider and shorter
+    // (on the ground) or taller and thinner (rising). We keep it simple and
+    // cheerful: squeeze horizontally a bit based on the squash amount.
+    const sq = player.squash;
+    const stretch = player.onGround ? (1 - sq * 0.25) : (1 + sq * 0.18);
+    const widthFactor = player.onGround ? (1 + sq * 0.25) : (1 - sq * 0.12);
+
+    const h = PLAYER_SIZE * stretch;
+    const w = PLAYER_SIZE * widthFactor;
+    const cx = PLAYER_X + PLAYER_SIZE / 2;
+    const bottom = player.y + PLAYER_SIZE;     // keep feet on the same line
+    const x = cx - w / 2;
+    const y = bottom - h;
+
+    // Body with rounded corners.
+    ctx.fillStyle = "#ff5a8a";
+    roundRect(x, y, w, h, 12);
+    ctx.fill();
+
+    // Cheeks for extra cuteness.
+    ctx.fillStyle = "rgba(255,255,255,0.35)";
+    roundRect(x + 5, y + 5, w - 10, h * 0.35, 8);
+    ctx.fill();
+
+    // Smiley face.
+    const eyeY = y + h * 0.4;
+    ctx.fillStyle = "#2b3a55";
+    ctx.beginPath();
+    ctx.arc(cx - w * 0.18, eyeY, 3.6, 0, Math.PI * 2);
+    ctx.arc(cx + w * 0.18, eyeY, 3.6, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Smile.
+    ctx.strokeStyle = "#2b3a55";
+    ctx.lineWidth = 3;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.arc(cx, eyeY + 4, w * 0.2, 0.15 * Math.PI, 0.85 * Math.PI);
+    ctx.stroke();
+  }
+
+  // Helper: draw a rounded rectangle path (filled by caller).
+  function roundRect(x, y, w, h, r) {
+    r = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  // ---- Main loop ---------------------------------------------------------
+  let lastTime = 0;
+  function loop(now) {
+    if (!lastTime) lastTime = now;
+    // Clamp dt so a paused tab doesn't teleport everything on resume.
+    const dt = Math.min(0.033, (now - lastTime) / 1000);
+    lastTime = now;
+
+    update(dt);
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  // Initialize a resting scene behind the start screen, then run.
+  resetGame();
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
